@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Trainingslog</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <span class="eyebrow" id="eyebrow">10 Wochen · 3 Einheiten pro Woche</span>
+    <h1 id="title">Trainingslog</h1>
+  </header>
+  <main id="view" class="wrap"></main>
+</div>
+
+<div class="timer" id="timer" hidden>
+  <div class="timer-main">
+    <span class="timer-label" id="timerLabel">Pause</span>
+    <b id="timerTime">0:00</b>
+  </div>
+  <button type="button" class="tbtn" data-act="timer-minus" aria-label="30 Sekunden weniger">−30</button>
+  <button type="button" class="tbtn" data-act="timer-plus" aria-label="30 Sekunden mehr">+30</button>
+  <button type="button" class="tbtn" data-act="timer-stop" aria-label="Pause beenden">✕</button>
+  <i class="timer-bar" id="timerBar"></i>
+</div>
+
+<nav class="tabbar" id="tabbar" aria-label="Bereiche">
+  <button type="button" data-tab="train"><span class="ti">▤</span>Training</button>
+  <button type="button" data-tab="progress"><span class="ti">↗</span>Fortschritt</button>
+  <button type="button" data-tab="recs"><span class="ti">★</span>Empfehlungen</button>
+  <button type="button" data-tab="data"><span class="ti">⚙</span>Daten</button>
+</nav>
+
+<div class="tip" id="tip" role="status" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
