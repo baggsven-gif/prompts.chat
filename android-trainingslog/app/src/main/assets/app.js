@@ -354,6 +354,21 @@
       if (m) { S = m; if (old) { queueSave(); flushSave(); } }
     } catch (e) {}
   }
+  /* Einmalige Übernahme mitgelieferter Daten (assets/seed.js, nur in persönlichen Builds, nicht im Repo).
+     Ergänzt nur fehlende Einträge, überschreibt nichts. */
+  function applySeed() {
+    if (!window.SEED || S.seeded) return;
+    var m = migrate(window.SEED);
+    S.seeded = true;
+    if (m) {
+      var fresh = !Object.keys(S.logs).length;
+      Object.keys(m.logs).forEach(function (k) { if (!(k in S.logs)) S.logs[k] = m.logs[k]; });
+      ["feel", "pain", "dates"].forEach(function (f) { Object.keys(m[f]).forEach(function (k) { if (!(k in S[f])) S[f][k] = m[f][k]; }); });
+      if (fresh) { S.week = m.week; S.day = m.day; }
+      setTimeout(function () { toast("Daten aus dem Artefakt übernommen"); }, 400);
+    }
+    queueSave(); flushSave();
+  }
 
   /* ---------- Theme ---------- */
   function applyTheme() {
@@ -1039,6 +1054,7 @@
 
   /* ---------- Start ---------- */
   load();
+  applySeed();
   try { sysDark = bridge ? bridge.isDark() : window.matchMedia("(prefers-color-scheme: dark)").matches; } catch (e) {}
   applyTheme();
   go(S.tab && TITLES[S.tab] ? S.tab : "train");
