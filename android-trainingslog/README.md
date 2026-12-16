@@ -20,7 +20,7 @@ Alle Daten bleiben auf dem Gerät (`state.json` im App-Speicher).
 
 ## Installieren
 
-`release/Trainingslog-1.0.apk` aufs Handy laden und öffnen (Installation aus unbekannten Quellen erlauben).
+`release/Trainingslog-1.1.apk` aufs Handy laden und öffnen (Installation aus unbekannten Quellen erlauben).
 
 ## Bauen
 

@@ -44,7 +44,7 @@
   var S = blank();
   var sysDark = false;
 
-  function blank() { return { v: 2, week: 1, day: "A", tab: "train", logs: {}, feel: {}, dates: {}, body: [], theme: "auto", pick: "A-1", t: 0 }; }
+  function blank() { return { v: 2, week: 1, day: "A", tab: "train", logs: {}, feel: {}, dates: {}, body: [], theme: "auto", pick: "A-1", seeded: false, t: 0 }; }
   function $(id) { return document.getElementById(id); }
   function esc(v) { return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function num(v) { if (v == null || v === "") return null; var n = parseFloat(String(v).replace(",", ".")); return isFinite(n) ? n : null; }
@@ -79,7 +79,7 @@
   function logged(s) { return !!s && (s.done || num(s.reps) != null); }
   function work(w, d, i) {
     return sets(w, d, i).filter(function (s) { return logged(s) && num(s.reps) != null; })
-      .map(function (s) { return { kg: num(s.kg), reps: num(s.reps) }; });
+      .map(function (s) { return { kg: num(s.kg) || null, reps: num(s.reps) }; });
   }
   function e1rm(kg, reps) { return kg && reps ? kg * (1 + Math.min(reps, 15) / 30) : null; }
   function best(ws) {
@@ -183,7 +183,7 @@
     var n = blank();
     n.week = +o.week || 1; n.day = DAYS.indexOf(o.day) >= 0 ? o.day : "A";
     n.feel = o.feel || {}; n.dates = o.dates || {}; n.body = Array.isArray(o.body) ? o.body : [];
-    n.theme = o.theme || "auto"; n.pick = o.pick || "A-1"; n.t = o.t || 0;
+    n.theme = o.theme || "auto"; n.pick = o.pick || "A-1"; n.t = o.t || 0; n.seeded = !!o.seeded;
     Object.keys(o.logs).forEach(function (k) {
       var e = o.logs[k];
       if (typeof e === "boolean") { n.logs[k] = e; return; }
@@ -202,6 +202,21 @@
     if (bridge) { try { raw = bridge.load(); } catch (e) {} }
     if (!raw) { try { raw = localStorage.getItem(STORE); } catch (e) {} }
     if (raw) { try { var m = migrate(JSON.parse(raw)); if (m) S = m; } catch (e) {} }
+    applySeed();
+  }
+  /* Einmalige Übernahme mitgelieferter Daten (assets/seed.js, nicht im Repo) */
+  function applySeed() {
+    if (!window.SEED || S.seeded) return;
+    var m = migrate(window.SEED);
+    S.seeded = true;
+    if (!m) return;
+    var fresh = !Object.keys(S.logs).length;
+    Object.keys(m.logs).forEach(function (k) { if (!(k in S.logs)) S.logs[k] = m.logs[k]; });
+    Object.keys(m.feel).forEach(function (k) { if (!(k in S.feel)) S.feel[k] = m.feel[k]; });
+    Object.keys(m.dates).forEach(function (k) { if (!(k in S.dates)) S.dates[k] = m.dates[k]; });
+    if (fresh) { S.week = m.week; S.day = m.day; }
+    queueSave(); flushSave();
+    setTimeout(function () { toast("Daten aus dem Artefakt übernommen"); }, 400);
   }
 
   /* ---------- Theme ---------- */
@@ -624,7 +639,7 @@
     h += "<section class='section'><h2>Aus dem Artefakt übernehmen</h2><p class='note'>Füge hier den gespeicherten JSON-Text ein (altes Format mit einem Wert pro Übung oder eine Sicherung dieser App). Vorhandene Einträge mit gleichem Schlüssel werden ersetzt.</p>"
       + "<textarea id='importText' placeholder='{\"week\":1,\"day\":\"A\",\"logs\":{…}}'></textarea><div class='btns'><button type='button' class='btn ghost' data-act='import-text'>Übernehmen</button></div></section>";
     h += "<section class='section'><h2>Zurücksetzen</h2><p class='note'>Löscht alle Einträge auf diesem Gerät.</p><div class='btns'><button type='button' class='btn danger' data-act='reset'>Alle Daten löschen</button></div></section>";
-    h += "<p class='note'>Trainingslog 1.0 · " + Object.keys(S.logs).length + " Einträge · " + S.body.length + " Gewichtswerte</p>";
+    h += "<p class='note'>Trainingslog 1.1 · " + Object.keys(S.logs).length + " Einträge · " + S.body.length + " Gewichtswerte</p>";
     $("view").innerHTML = h;
   }
   function importObj(text) {
