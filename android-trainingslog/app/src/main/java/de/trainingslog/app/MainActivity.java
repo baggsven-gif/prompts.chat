@@ -212,6 +212,39 @@ public class MainActivity extends Activity {
             return tmp.renameTo(new File(getFilesDir(), STATE_FILE));
         }
 
+        private File named(String name) {
+            if (name == null || !name.matches("[a-z0-9][a-z0-9.-]{0,40}\\.json")) return null;
+            return new File(getFilesDir(), name);
+        }
+
+        @JavascriptInterface
+        public String loadNamed(String name) {
+            File f = named(name);
+            if (f == null || !f.exists()) return "";
+            try (InputStream is = new java.io.FileInputStream(f)) {
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
+                return bo.toString("UTF-8");
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean saveNamed(String name, String json) {
+            File f = named(name);
+            if (f == null) return false;
+            try (FileOutputStream os = new FileOutputStream(f)) {
+                os.write(json.getBytes(StandardCharsets.UTF_8));
+                os.getFD().sync();
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
         @JavascriptInterface
         public boolean isDark() {
             return isSystemDark();
