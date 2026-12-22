@@ -20,10 +20,20 @@ Android-App zum 10-Wochen-Wiedereinstiegsplan (3 Einheiten/Woche, Tage A/B/C).
 - **Zuhause ohne Geräte (seit 1.2):** Schalter pro Einheit oder dauerhaft. Jede Übung hat eine Stufenleiter
   mit Stuhl, Tisch, Rucksack und Handtuch; erfasst wird Stufe + Wiederholungen/Sekunden. Steigerung: oberes Ende in
   allen Sätzen mit Reserve → nächste Stufe, sonst +1 Wiederholung.
-- **Daten:** Sicherung als JSON-Datei, Laden, Woche als Text teilen, Übernahme von Daten aus dem
+- **Übersicht (seit 1.3):** nächste Einheit, Wochenziel (3 Einheiten), Trainingswochen in Folge, Zyklusfortschritt,
+  neueste Bestwerte, Tipp des Tages.
+- **Beschreibungen (seit 1.3):** Tipp auf den Übungsnamen öffnet Muskeln, Start, Ausführung, Fehler, Tipps und eigene Notiz,
+  für alle Studioübungen und jede Home-Stufe. Alle Texte: [UEBUNGEN.md](UEBUNGEN.md).
+- **Fortschritt (seit 1.3):** zusätzlich Sätze pro Muskelgruppe mit Richtwert, Gleichgewicht (Drücken/Ziehen, Knie/Hüfte),
+  Körpergewicht als 7-Tage-Mittel, Umfänge, Kalender, Monats- und Zyklus-Rückblick.
+- **Abwechslung (seit 1.3):** Hauptübungen bleiben; für Zubehör nach 4 Einheiten ein Wechselvorschlag (höchstens 2 pro Einheit).
+  Plan anpassen (tauschen, Sätze, ergänzen, entfernen) gilt ab der aktuellen Woche. Neuer Zyklus mit 95 % der Gewichte vor dem Deload.
+- **Hilfen (seit 1.3):** Aufwärm-, Scheiben- und 1RM-Rechner, Begriffe, Fragen, Ernährung, „Wenig Zeit“ (ca. 30 Min.),
+  Pausen-Alarm bei gesperrtem Bildschirm, Trainings-Erinnerungen (standardmäßig aus), +/−-Tasten.
+- **Daten:** CSV-Export, automatische Sicherungen, Sicherung als JSON-Datei, Laden, Woche als Text teilen, Übernahme von Daten aus dem
   ursprünglichen Web-Artefakt, Hell/Dunkel.
 
-Alle Daten bleiben auf dem Gerät (`state.json` im App-Speicher).
+Alle Daten bleiben auf dem Gerät (`state.json` im App-Speicher). Die App hat kein Internet-Recht.
 
 ## Übungen
 
@@ -52,7 +62,27 @@ Alle Daten bleiben auf dem Gerät (`state.json` im App-Speicher).
 
 Faktoren für das Startgewicht stehen in `app/src/main/assets/catalog.js`.
 
-## Datenformat (Version 3)
+## Datenformat (Version 4)
+
+Format 4 = Format 3 plus neue Felder. Kein vorhandenes Feld ändert Namen oder Bedeutung. Beispiel (Werte erfunden):
+
+```text
+vorher  { "v": 3, "logs": { "2-A-1": {…} }, "body": […] }
+nachher { "v": 4, "logs": { "2-A-1": {…} }, "body": […],      unverändert
+          "cycle": 1, "cycles": [],                           laufender Zyklus, archivierte Zyklen (logs, dates, … je Zyklus)
+          "notes": { "2-A": "Knie warm machen" },             Notiz je Einheit
+          "exNotes": { "beinpresse": "Sitz 4" },              Notiz je Übung
+          "short": { "2-A": true },                           kurze Einheit
+          "planEdit": { "A-4": [ { "from": 5, "ds": 1, "off": false } ] },   ab Woche 5 ein Satz mehr
+          "planAdd": { "A": [ { "id": "waden_sitzend", "b": 3, "from": 5, … } ] },
+          "rot": {}, "meas": [ { "date": "2026-01-05", "waist": 90 } ],
+          "set": {…}, "remind": {…}, "seen": "1.3", "lastExport": "" }
+```
+
+Vor der Migration entsteht `backup-v3.json`. Weitere automatische Sicherungen: vor Zykluswechsel, vor dem Wiederherstellen
+oder Laden und einmal pro Woche. Unbekannte Felder bleiben erhalten.
+
+### Grundlage: Format 3
 
 ```json
 {
@@ -83,7 +113,7 @@ Wiederherstellung an. Die Migration ist idempotent: Mehrfaches Ausführen änder
 
 ## Installieren
 
-`release/Trainingslog-1.2.apk` aufs Handy laden und öffnen (Installation aus unbekannten Quellen erlauben).
+`release/Trainingslog-1.3.apk` aufs Handy laden und öffnen (Installation aus unbekannten Quellen erlauben).
 
 ## Bauen
 
@@ -93,6 +123,6 @@ echo "sdk.dir=/pfad/zum/android-sdk" > local.properties
 ```
 
 Die Oberfläche liegt in `app/src/main/assets/` (HTML/CSS/JS), die native Hülle in
-`app/src/main/java/de/trainingslog/app/MainActivity.java`. Signiert wird mit dem mitgelieferten
+`app/src/main/java/de/trainingslog/app/` (`MainActivity.java`, `Alarms.java`). Signiert wird mit dem mitgelieferten
 Debug-Schlüssel (`app/debug.keystore`, Passwort `android`), damit Updates über die installierte App
 installiert werden können. Für eine Veröffentlichung im Play Store einen eigenen Schlüssel verwenden.

@@ -10,8 +10,11 @@
 <body>
 <div class="app">
   <header class="top">
-    <span class="eyebrow" id="eyebrow">10 Wochen · 3 Einheiten pro Woche</span>
-    <h1 id="title">Trainingslog</h1>
+    <div>
+      <span class="eyebrow" id="eyebrow">10 Wochen · 3 Einheiten pro Woche</span>
+      <h1 id="title">Trainingslog</h1>
+    </div>
+    <button type="button" class="helpbtn" data-act="help" aria-label="Hilfe öffnen">?</button>
   </header>
   <main id="view" class="wrap"></main>
 </div>
@@ -28,17 +31,20 @@
 </div>
 
 <nav class="tabbar" id="tabbar" aria-label="Bereiche">
-  <button type="button" data-tab="train"><span class="ti">▤</span>Training</button>
-  <button type="button" data-tab="progress"><span class="ti">↗</span>Fortschritt</button>
-  <button type="button" data-tab="recs"><span class="ti">★</span>Empfehlungen</button>
-  <button type="button" data-tab="data"><span class="ti">⚙</span>Daten</button>
+  <button type="button" data-tab="home"><span class="ti" aria-hidden="true">⌂</span>Übersicht</button>
+  <button type="button" data-tab="train"><span class="ti" aria-hidden="true">▤</span>Training</button>
+  <button type="button" data-tab="progress"><span class="ti" aria-hidden="true">↗</span>Fortschritt</button>
+  <button type="button" data-tab="recs"><span class="ti" aria-hidden="true">★</span>Coach</button>
+  <button type="button" data-tab="data"><span class="ti" aria-hidden="true">⚙</span>Daten</button>
 </nav>
 
 <div class="sheet" id="sheet" hidden></div>
+<div class="dlg" id="dlg" hidden></div>
 <div class="tip" id="tip" role="status" hidden></div>
 <div class="toast" id="toast" role="status" hidden></div>
 
 <script src="catalog.js"></script>
+<script src="guide.js"></script>
 <script src="seed.js"></script>
 <script src="app.js"></script>
 </body>

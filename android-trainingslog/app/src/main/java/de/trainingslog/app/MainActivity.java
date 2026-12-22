@@ -26,8 +26,6 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.Locale;
 
 /**
@@ -39,11 +37,13 @@ public class MainActivity extends Activity {
 
     private static final int REQ_EXPORT = 11;
     private static final int REQ_IMPORT = 12;
+    private static final int REQ_NOTIFY = 13;
     private static final String STATE_FILE = "state.json";
 
     private WebView web;
     private FrameLayout root;
     private String pendingExport;
+    private String pendingKind;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setTextZoom(100);
+        applyFontScale();
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
         web.addJavascriptInterface(new Bridge(), "AndroidBridge");
         web.setWebViewClient(new WebViewClient() {
@@ -89,6 +89,12 @@ public class MainActivity extends Activity {
 
         applySystemBars(isSystemDark());
         web.loadUrl("file:///android_asset/index.html");
+    }
+
+    /** Schriftgröße folgt der Systemeinstellung. */
+    private void applyFontScale() {
+        float f = getResources().getConfiguration().fontScale;
+        web.getSettings().setTextZoom(Math.round(100 * Math.max(0.85f, Math.min(2f, f))));
     }
 
     private boolean isSystemDark() {
@@ -120,6 +126,7 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        applyFontScale();
         web.evaluateJavascript("window.onSystemTheme && window.onSystemTheme(" + isSystemDark() + ")", null);
     }
 
@@ -134,6 +141,19 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         web.evaluateJavascript("window.flushSave && window.flushSave()", null);
+        Alarms.onHidden(this);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Alarms.onVisible(this);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_NOTIFY) web.evaluateJavascript("window.onNotifyResult && window.onNotifyResult()", null);
     }
 
     @Override
@@ -144,7 +164,8 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_EXPORT && pendingExport != null) {
             try (OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
                 os.write(pendingExport.getBytes(StandardCharsets.UTF_8));
-                Toast.makeText(this, "Sicherung gespeichert", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Datei gespeichert", Toast.LENGTH_SHORT).show();
+                web.evaluateJavascript("window.onExported && window.onExported(" + jsString(pendingKind) + ")", null);
             } catch (Exception e) {
                 Toast.makeText(this, "Speichern fehlgeschlagen", Toast.LENGTH_LONG).show();
             }
@@ -264,14 +285,68 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void exportFile(String json) {
-            pendingExport = json;
-            String name = "trainingslog-" + new SimpleDateFormat("yyyy-MM-dd", Locale.GERMANY).format(new Date()) + ".json";
+        public boolean deleteNamed(String name) {
+            File f = named(name);
+            return f != null && f.delete();
+        }
+
+        @JavascriptInterface
+        public void exportText(String name, String mime, String text, String kind) {
             Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("application/json");
+            i.setType(mime);
             i.putExtra(Intent.EXTRA_TITLE, name);
-            runOnUiThread(() -> startActivityForResult(i, REQ_EXPORT));
+            runOnUiThread(() -> {
+                pendingExport = text;
+                pendingKind = kind;
+                startActivityForResult(i, REQ_EXPORT);
+            });
+        }
+
+        @JavascriptInterface
+        public void restStart(double end, String label) {
+            Alarms.startRest(getApplicationContext(), (long) end, label);
+        }
+
+        @JavascriptInterface
+        public void restStop() {
+            Alarms.stopRest(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public void setReminder(String json) {
+            Alarms.setReminder(getApplicationContext(), json);
+        }
+
+        @JavascriptInterface
+        public String notifyState() {
+            return Alarms.allowed(getApplicationContext()) ? "granted" : "denied";
+        }
+
+        /** Fragt nach dem Recht. Hat der Nutzer es früher abgelehnt, öffnen sich die Einstellungen. */
+        @JavascriptInterface
+        public void askNotify() {
+            runOnUiThread(() -> {
+                if (Alarms.allowed(MainActivity.this)) return;
+                android.content.SharedPreferences p = getPreferences(MODE_PRIVATE);
+                boolean first = !p.getBoolean("askedNotify", false);
+                if (Build.VERSION.SDK_INT >= 33 && (first
+                        || shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS))) {
+                    p.edit().putBoolean("askedNotify", true).apply();
+                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY);
+                } else {
+                    startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void keepOn(boolean on) {
+            runOnUiThread(() -> {
+                if (on) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            });
         }
 
         @JavascriptInterface
