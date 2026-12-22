@@ -30,6 +30,12 @@ Android-App zum 10-Wochen-Wiedereinstiegsplan (3 Einheiten/Woche, Tage A/B/C).
   Plan anpassen (tauschen, Sätze, ergänzen, entfernen) gilt ab der aktuellen Woche. Neuer Zyklus mit 95 % der Gewichte vor dem Deload.
 - **Hilfen (seit 1.3):** Aufwärm-, Scheiben- und 1RM-Rechner, Begriffe, Fragen, Ernährung, „Wenig Zeit“ (ca. 30 Min.),
   Pausen-Alarm bei gesperrtem Bildschirm, Trainings-Erinnerungen (standardmäßig aus), +/−-Tasten.
+- **Fotos (seit 1.4, optional):** aufnehmen oder aus der Galerie, Ansicht vorn/Seite/hinten, zwei Fotos vergleichen.
+  Liegen nur im privaten App-Speicher: nicht in der Galerie, nicht in der Google-Sicherung, ohne Aufnahmeort.
+  „Mit Fotos sichern (ZIP)“ nimmt sie auf ein neues Handy mit.
+- **Health Connect (seit 1.4, optional, ab Android 14):** sendet fertige Einheiten und Körpergewicht, übernimmt Gewicht
+  anderer Apps aus den letzten 30 Tagen. Eigene Einträge haben Vorrang. Standardmäßig aus. „Dort löschen“ entfernt
+  ausschließlich Einträge dieser App.
 - **Daten:** CSV-Export, automatische Sicherungen, Sicherung als JSON-Datei, Laden, Woche als Text teilen, Übernahme von Daten aus dem
   ursprünglichen Web-Artefakt, Hell/Dunkel.
 
@@ -79,6 +85,17 @@ nachher { "v": 4, "logs": { "2-A-1": {…} }, "body": […],      unverändert
           "set": {…}, "remind": {…}, "seen": "1.3", "lastExport": "" }
 ```
 
+Version 1.4 bleibt bei Format 4 und ergänzt drei Felder (Werte erfunden):
+
+```text
+"photos": [ { "id": "1767600000000", "date": "2026-01-05", "pose": "vorn" } ],   Bild: files/photos/<id>.jpg
+"times": { "5-A": [1767600000000, 1767603000000] },                              Beginn, Ende aus den Haken
+"hc": { "on": false, "sent": {}, "skip": {} }                                    Abgleichstand Health Connect
+```
+
+Übernommene Gewichte tragen `"hc": true` und werden nicht zurückgeschickt. Trainings gehen nur mit echter Uhrzeit an
+Health Connect, Einheiten von vor 1.4 daher nicht.
+
 Vor der Migration entsteht `backup-v3.json`. Weitere automatische Sicherungen: vor Zykluswechsel, vor dem Wiederherstellen
 oder Laden und einmal pro Woche. Unbekannte Felder bleiben erhalten.
 
@@ -113,7 +130,7 @@ Wiederherstellung an. Die Migration ist idempotent: Mehrfaches Ausführen änder
 
 ## Installieren
 
-`release/Trainingslog-1.3.apk` aufs Handy laden und öffnen (Installation aus unbekannten Quellen erlauben).
+`release/Trainingslog-1.4.apk` aufs Handy laden und öffnen (Installation aus unbekannten Quellen erlauben).
 
 ## Bauen
 
@@ -123,6 +140,11 @@ echo "sdk.dir=/pfad/zum/android-sdk" > local.properties
 ```
 
 Die Oberfläche liegt in `app/src/main/assets/` (HTML/CSS/JS), die native Hülle in
-`app/src/main/java/de/trainingslog/app/` (`MainActivity.java`, `Alarms.java`). Signiert wird mit dem mitgelieferten
+`app/src/main/java/de/trainingslog/app/` (`MainActivity.java`, `Alarms.java`, `Photos.java`, `CaptureProvider.java`, `Health.java`). Signiert wird mit dem mitgelieferten
 Debug-Schlüssel (`app/debug.keystore`, Passwort `android`), damit Updates über die installierte App
 installiert werden können. Für eine Veröffentlichung im Play Store einen eigenen Schlüssel verwenden.
+
+## Gerätetest
+
+`app/src/androidTest/` prüft Fotos und Health Connect auf einem Emulator mit Android 14 oder neuer.
+Aufruf steht am Anfang von `SelfTest.java`. Er schreibt und löscht echte Einträge, also nicht auf dem eigenen Handy starten.

@@ -38,16 +38,25 @@ public class MainActivity extends Activity {
     private static final int REQ_EXPORT = 11;
     private static final int REQ_IMPORT = 12;
     private static final int REQ_NOTIFY = 13;
+    private static final int REQ_CAMERA = 14;
+    private static final int REQ_PICK = 15;
+    private static final int REQ_ZIP = 16;
+    private static final int REQ_HEALTH = 17;
     private static final String STATE_FILE = "state.json";
 
     private WebView web;
     private FrameLayout root;
     private String pendingExport;
     private String pendingKind;
+    private boolean showPrivacy;
+    private static long lastGone;
+    /** Bilder und Health Connect arbeiten nacheinander im Hintergrund. */
+    private final java.util.concurrent.ExecutorService work = java.util.concurrent.Executors.newSingleThreadExecutor();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        showPrivacy = isPrivacy(getIntent());
 
         root = new FrameLayout(this);
         web = new WebView(this);
@@ -85,10 +94,47 @@ public class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !request.getUrl().toString().startsWith("file:///android_asset/");
             }
+
+            /** Android darf den Anzeigeprozess beenden, etwa bei wenig Speicher. Dann neu laden statt abzustürzen. */
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (lastGone > 0 && now - lastGone < 15000) return false; // keine Endlosschleife
+                lastGone = now;
+                root.removeView(view);
+                view.destroy();
+                recreate();
+                return true;
+            }
         });
 
         applySystemBars(isSystemDark());
         web.loadUrl("file:///android_asset/index.html");
+    }
+
+    /** Health Connect verlinkt aus seinem Rechte-Dialog auf die Datenschutzhinweise der App. */
+    private static boolean isPrivacy(Intent i) {
+        return i != null && "android.intent.action.VIEW_PERMISSION_USAGE".equals(i.getAction());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (isPrivacy(intent)) js("window.onPrivacy && window.onPrivacy()");
+    }
+
+    @Override
+    protected void onDestroy() {
+        work.shutdown();
+        super.onDestroy();
+    }
+
+    private void js(String code) {
+        runOnUiThread(() -> web.evaluateJavascript(code, null));
+    }
+
+    private void say(String text) {
+        runOnUiThread(() -> Toast.makeText(this, text, Toast.LENGTH_LONG).show());
     }
 
     /** Schriftgröße folgt der Systemeinstellung. */
@@ -153,15 +199,33 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_HEALTH) js("window.onHealthPerm && window.onHealthPerm()");
         if (requestCode == REQ_NOTIFY) web.evaluateJavascript("window.onNotifyResult && window.onNotifyResult()", null);
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_CAMERA) {
+            if (resultCode == RESULT_OK) addPhoto(CaptureProvider.URI, true);
+            else Photos.capture(this).delete();
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (requestCode == REQ_EXPORT && pendingExport != null) {
+        if (requestCode == REQ_PICK) {
+            addPhoto(uri, false);
+        } else if (requestCode == REQ_ZIP) {
+            work.execute(() -> {
+                try (OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                    Photos.zip(this, os, new Bridge().load());
+                    say("Datei gespeichert");
+                    js("window.onExported && window.onExported('json')");
+                } catch (Exception e) {
+                    say("Speichern fehlgeschlagen");
+                }
+            });
+        } else if (requestCode == REQ_EXPORT && pendingExport != null) {
             try (OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
                 os.write(pendingExport.getBytes(StandardCharsets.UTF_8));
                 Toast.makeText(this, "Datei gespeichert", Toast.LENGTH_SHORT).show();
@@ -171,17 +235,39 @@ public class MainActivity extends Activity {
             }
             pendingExport = null;
         } else if (requestCode == REQ_IMPORT) {
-            try (InputStream is = getContentResolver().openInputStream(uri)) {
-                ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
-                String text = bo.toString("UTF-8");
-                web.evaluateJavascript("window.onImportText(" + jsString(text) + ")", null);
-            } catch (Exception e) {
-                Toast.makeText(this, "Datei konnte nicht gelesen werden", Toast.LENGTH_LONG).show();
-            }
+            work.execute(() -> {
+                try (InputStream is = new java.io.BufferedInputStream(getContentResolver().openInputStream(uri))) {
+                    is.mark(4);
+                    boolean zip = is.read() == 'P' && is.read() == 'K';
+                    is.reset();
+                    String text;
+                    if (zip) {
+                        text = Photos.unzip(this, is);
+                    } else {
+                        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                        Photos.copy(is, bo, 60L * 1024 * 1024);
+                        text = bo.toString("UTF-8");
+                    }
+                    if (text == null) say("Keine Trainingsdaten in der Datei");
+                    else js("window.onImportText(" + jsString(text) + ")");
+                } catch (Exception e) {
+                    say("Datei konnte nicht gelesen werden");
+                }
+            });
         }
+    }
+
+    private void addPhoto(Uri uri, boolean camera) {
+        work.execute(() -> {
+            try {
+                String[] p = Photos.add(this, uri);
+                js("window.onPhoto && window.onPhoto('" + p[0] + "','" + (camera ? "" : p[1]) + "')");
+            } catch (Exception e) {
+                say("Foto konnte nicht gespeichert werden");
+            } finally {
+                if (camera) Photos.capture(this).delete();
+            }
+        });
     }
 
     private static String jsString(String s) {
@@ -347,6 +433,111 @@ public class MainActivity extends Activity {
                 if (on) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             });
+        }
+
+        @JavascriptInterface
+        public String photoList() {
+            return Photos.list(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String photoGet(String id, int side) {
+            return Photos.dataUrl(MainActivity.this, id, side);
+        }
+
+        @JavascriptInterface
+        public boolean photoDelete(String id) {
+            File f = Photos.file(MainActivity.this, id);
+            return f != null && f.delete();
+        }
+
+        @JavascriptInterface
+        public void photoClear() {
+            Photos.clear(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void photoTake() {
+            Photos.capture(MainActivity.this).delete();
+            Intent i = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            i.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, CaptureProvider.URI);
+            i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            start(i, REQ_CAMERA, "Keine Kamera-App gefunden");
+        }
+
+        @JavascriptInterface
+        public void photoPick() {
+            Intent i;
+            if (Build.VERSION.SDK_INT >= 33) i = new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES);
+            else i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("image/*");
+            start(i, REQ_PICK, "Keine Galerie gefunden");
+        }
+
+        /** Sichert den gespeicherten Stand (vorher flushSave) mit allen Fotos als ZIP. */
+        @JavascriptInterface
+        public void exportZip(String name) {
+            start(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/zip").putExtra(Intent.EXTRA_TITLE, name), REQ_ZIP, "Speichern nicht möglich");
+        }
+
+        private void start(Intent i, int req, String fail) {
+            runOnUiThread(() -> {
+                try {
+                    startActivityForResult(i, req);
+                } catch (android.content.ActivityNotFoundException | SecurityException e) {
+                    say(fail);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String healthState() {
+            return Health.state(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void healthAsk() {
+            if (Health.available(MainActivity.this)) runOnUiThread(() -> requestPermissions(Health.ALL, REQ_HEALTH));
+        }
+
+        /** Rechteseite von Health Connect, falls Android den Dialog nicht mehr zeigt. */
+        @JavascriptInterface
+        public void healthSettings() {
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent("android.health.connect.action.MANAGE_HEALTH_PERMISSIONS")
+                            .putExtra(Intent.EXTRA_PACKAGE_NAME, getPackageName()));
+                } catch (Exception e) {
+                    try {
+                        startActivity(new Intent("android.health.connect.action.HEALTH_HOME_SETTINGS"));
+                    } catch (Exception e2) {
+                        say("Bitte in den Android-Einstellungen nach „Health Connect“ suchen");
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void healthSync(String job) {
+            if (!Health.available(MainActivity.this)) return;
+            work.execute(() -> js("window.onHealth && window.onHealth("
+                    + jsString(Health.sync(getApplicationContext(), job)) + ")"));
+        }
+
+        @JavascriptInterface
+        public void healthWipe() {
+            if (!Health.available(MainActivity.this)) return;
+            work.execute(() -> js("window.onHealthWipe && window.onHealthWipe("
+                    + Health.wipe(getApplicationContext()) + ")"));
+        }
+
+        /** true genau einmal, wenn Health Connect die Datenschutzhinweise öffnen wollte. */
+        @JavascriptInterface
+        public boolean privacyAsked() {
+            boolean p = showPrivacy;
+            showPrivacy = false;
+            return p;
         }
 
         @JavascriptInterface

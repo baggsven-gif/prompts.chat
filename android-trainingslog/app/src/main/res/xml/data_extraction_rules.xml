@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fotos nicht in die Google-Sicherung: privat, und sie würden deren Grenze von 25 MB sprengen.
+     Beim direkten Umzug auf ein neues Gerät kommen sie mit. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="photos/" />
+    </cloud-backup>
+    <device-transfer />
+</data-extraction-rules>

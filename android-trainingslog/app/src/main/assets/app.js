@@ -14,7 +14,7 @@
   var MAIN = { "A-0": 1, "A-1": 1, "B-0": 1, "B-1": 1, "C-0": 1 }, SHORT_N = 3;
   var PT = { k: "Kniebeuge", h: "Hüftstreckung", p: "Drücken", z: "Ziehen", i: "Isolation", c: "Rumpf" };
   var FEEL = { 1: "leicht", 2: "passend", 3: "schwer" };
-  var APP_VERSION = "1.3";
+  var APP_VERSION = "1.4";
 
   var bridge = window.AndroidBridge || null;
   var S = blank();
@@ -26,7 +26,9 @@
       /* seit Format 4, alles zusätzlich */
       cycle: 1, cycles: [], notes: {}, exNotes: {}, short: {}, planEdit: {}, planAdd: {}, rot: {}, meas: [],
       set: { keepOn: true, bar: 20, plates: [25, 20, 15, 10, 5, 2.5, 1.25] },
-      remind: { on: false, days: [1, 3, 5], time: "17:00" }, seen: "", lastExport: "", asked: false };
+      remind: { on: false, days: [1, 3, 5], time: "17:00" }, seen: "", lastExport: "", asked: false,
+      /* seit 1.4: Fotos (Dateien liegen getrennt), Trainingszeiten [Beginn, Ende] je Einheit, Health Connect */
+      photos: [], times: {}, hc: { on: false, sent: {}, skip: {}, last: "", err: "" } };
   }
   /* Lesezugriffe gehen auf den laufenden Zyklus oder, innerhalb von within(), auf einen archivierten */
   var ctx = null;
@@ -352,11 +354,11 @@
     if (bridge) { try { bridge.save(JSON.stringify(S)); } catch (e) {} }
   }
   window.flushSave = flushSave;
-  document.addEventListener("visibilitychange", function () { if (document.hidden) flushSave(); });
+  document.addEventListener("visibilitychange", function () { if (document.hidden) flushSave(); else { if (adoptPhotos()) refreshBody(); syncHealth(); } });
 
   /* Sicherungen auf dem Gerät: Name, Beschreibung */
   var BACKUPS = [
-    ["backup-v3.json", "Vor dem Update auf 1.3"], ["backup-v2.json", "Vor dem Update auf 1.2"],
+    ["backup-1.3.json", "Vor dem Update auf 1.4"], ["backup-v3.json", "Vor dem Update auf 1.3"], ["backup-v2.json", "Vor dem Update auf 1.2"],
     ["backup-cycle.json", "Vor dem letzten neuen Zyklus"], ["backup-restore.json", "Vor der letzten Wiederherstellung oder dem letzten Laden"],
     ["backup-auto.json", "Automatisch, einmal pro Woche"]
   ];
@@ -384,9 +386,9 @@
     if (!o.logs) return null;
     var n = blank();
     n.week = Math.min(WEEKS, Math.max(1, +o.week || 1)); n.day = DAYS.indexOf(o.day) >= 0 ? o.day : "A";
-    ["feel", "pain", "dates", "pref", "homeSess", "notes", "exNotes", "short", "planEdit", "planAdd", "rot"].forEach(function (f) { if (o[f] && typeof o[f] === "object") n[f] = clone(o[f]); });
-    ["meas", "cycles"].forEach(function (f) { if (Array.isArray(o[f])) n[f] = clone(o[f]); });
-    ["set", "remind"].forEach(function (f) { if (o[f] && typeof o[f] === "object") Object.keys(o[f]).forEach(function (k) { n[f][k] = clone(o[f][k]); }); });
+    ["feel", "pain", "dates", "pref", "homeSess", "notes", "exNotes", "short", "planEdit", "planAdd", "rot", "times"].forEach(function (f) { if (o[f] && typeof o[f] === "object") n[f] = clone(o[f]); });
+    ["meas", "cycles", "photos"].forEach(function (f) { if (Array.isArray(o[f])) n[f] = clone(o[f]); });
+    ["set", "remind", "hc"].forEach(function (f) { if (o[f] && typeof o[f] === "object") Object.keys(o[f]).forEach(function (k) { n[f][k] = clone(o[f][k]); }); });
     n.cycle = Math.max(1, +o.cycle || 1); n.seen = o.seen || ""; n.lastExport = o.lastExport || ""; n.asked = !!o.asked;
     /* Unbekannte Felder (z. B. aus einer neueren Version) nicht verlieren */
     Object.keys(o).forEach(function (k) { if (!(k in n)) n[k] = clone(o[k]); });
@@ -436,6 +438,7 @@
     if (!bestO) return;
     var old = (bestO.v || 0) < VERSION;
     if (old && Object.keys(bestO.logs).length) saveBackup((bestO.v || 0) >= 3 ? "backup-v3.json" : "backup-v2.json", bestRaw, false);
+    else if (bestO.seen === "1.3" && Object.keys(bestO.logs).length) saveBackup("backup-1.3.json", bestRaw, false);
     var m = migrate(bestO);
     if (m) { S = m; if (old) { queueSave(); flushSave(); } }
   }
@@ -678,6 +681,13 @@
     updateSummary();
   }
   function markDate(w, d) { lastLog = Date.now(); if (!S.dates[w + "-" + d]) { S.dates[w + "-" + d] = today(); var sd = $("sessDate"); if (sd && w === S.week && d === S.day) sd.value = today(); syncRemind(); } }
+  /* Beginn und Ende der Einheit aus den Haken. Nachträge an anderen Tagen und nach langer Unterbrechung zählen nicht. */
+  function markTime(w, d, now) {
+    var k = w + "-" + d, t = S.times[k];
+    if (S.dates[k] !== today()) return;
+    if (!t) S.times[k] = [now, now];
+    else if (now >= t[1] && now - t[1] < 90 * 60000) t[1] = now;
+  }
   /* Satz bekommt beim ersten Eintrag die aktive Übung (und Stufe) */
   function claim(w, d, i, st) {
     if (logged(st)) return;
@@ -918,7 +928,7 @@
   function startCycle(variants) {
     saveBackup("backup-cycle.json", JSON.stringify(S), true);
     var ds = Object.keys(S.dates).map(function (k) { return S.dates[k]; }).sort(), c = { n: S.cycle, start: ds[0] || "", end: ds[ds.length - 1] || "" };
-    ["logs", "feel", "pain", "dates", "notes", "homeSess", "short", "pref", "planEdit", "planAdd"].forEach(function (f) { c[f] = clone(S[f]); });
+    ["logs", "feel", "pain", "dates", "notes", "homeSess", "short", "times", "pref", "planEdit", "planAdd"].forEach(function (f) { c[f] = clone(S[f]); });
     var pref = {}, edits = {}, adds = {};
     DAYS.forEach(function (d) {
       var here = {};
@@ -935,13 +945,13 @@
       if (S.planAdd[d]) adds[d] = clone(S.planAdd[d]).map(function (a) { a.from = 1; return a; });
     });
     S.cycles.push(c); S.cycle++;
-    ["logs", "feel", "pain", "dates", "notes", "homeSess", "short", "rot"].forEach(function (f) { S[f] = {}; });
+    ["logs", "feel", "pain", "dates", "notes", "homeSess", "short", "times", "rot"].forEach(function (f) { S[f] = {}; });
     S.pref = pref; S.planEdit = edits; S.planAdd = adds; S.week = 1; S.day = "A";
     queueSave(); flushSave(); go("train"); toast("Zyklus " + S.cycle + " gestartet. Alle alten Werte bleiben im Verlauf.");
   }
   function undoCycle() {
     var c = S.cycles.pop(); if (!c) return;
-    ["logs", "feel", "pain", "dates", "notes", "homeSess", "short", "pref", "planEdit", "planAdd"].forEach(function (f) { S[f] = c[f] || {}; });
+    ["logs", "feel", "pain", "dates", "notes", "homeSess", "short", "times", "pref", "planEdit", "planAdd"].forEach(function (f) { S[f] = c[f] || {}; });
     S.cycle = c.n; S.week = WEEKS; S.day = "C"; queueSave(); flushSave(); renderData(); toast("Zyklus " + c.n + " ist wieder offen");
   }
   function openCycle() {
@@ -1042,7 +1052,7 @@
   /* Mittel der letzten 7 Tage je Eintrag, glättet Wasserschwankungen */
   function smoothBody() {
     var b = sortedBody();
-    return b.map(function (x) { var w = b.filter(function (y) { var g = daysBetween(y.date, x.date); return g >= 0 && g < 7; }); return { date: x.date, kg: x.kg, avg: w.reduce(function (a, y) { return a + y.kg; }, 0) / w.length }; });
+    return b.map(function (x) { var w = b.filter(function (y) { var g = daysBetween(y.date, x.date); return g >= 0 && g < 7; }); return { date: x.date, kg: x.kg, hc: x.hc, avg: w.reduce(function (a, y) { return a + y.kg; }, 0) / w.length }; });
   }
   function bodyTrend() {
     var b = smoothBody();
@@ -1124,6 +1134,7 @@
     var h = "<div class='chips scroll' role='group' aria-label='Bereich'>" + [["kraft", "Kraft"], ["muskeln", "Muskeln"], ["koerper", "Körper"], ["kalender", "Kalender"], ["rueckblick", "Rückblick"]].map(function (t) { return "<button type='button' class='fchip' data-act='ptab' data-v='" + t[0] + "' aria-pressed='" + (P.tab === t[0]) + "'>" + t[1] + "</button>"; }).join("") + "</div>";
     h += P.tab === "muskeln" ? muscleHtml() : P.tab === "koerper" ? bodyHtml() : P.tab === "kalender" ? calHtml() : P.tab === "rueckblick" ? reviewHtml() : strengthHtml();
     $("view").innerHTML = h;
+    if (P.tab === "koerper") loadPhotos();
     var on = document.querySelector(".chips.scroll [aria-pressed='true']");
     if (on) on.parentNode.scrollLeft = on.offsetLeft - 60;
   }
@@ -1210,7 +1221,7 @@
         + "<p class='legend'><span class='k-line'></span>7-Tage-Mittel <span class='k-dot'></span>Einzelwerte</p></div>";
       if (tr) h += "<p class='note'>Trend: <b>" + (tr.perWeek > 0 ? "+" : "") + fmt(tr.perWeek, 2) + " kg pro Woche</b> (Mittelwerte über " + tr.days + " Tage).</p>";
       h += "<div class='tw'><table><thead><tr><th>Datum</th><th>kg</th><th>Mittel</th><th></th></tr></thead><tbody>" + bs.slice().reverse().slice(0, 12).map(function (b) {
-        return "<tr><td>" + dateDe(b.date) + b.date.slice(0, 4) + "</td><td>" + fmt(b.kg) + "</td><td>" + fmt(b.avg) + "</td><td><button type='button' class='del' data-act='bw-del' data-date='" + b.date + "' aria-label='Eintrag vom " + dateDe(b.date) + " löschen'>×</button></td></tr>";
+        return "<tr><td>" + dateDe(b.date) + b.date.slice(0, 4) + (b.hc ? " <small class='src'>Health Connect</small>" : "") + "</td><td>" + fmt(b.kg) + "</td><td>" + fmt(b.avg) + "</td><td><button type='button' class='del' data-act='bw-del' data-date='" + b.date + "' aria-label='Eintrag vom " + dateDe(b.date) + " löschen'>×</button></td></tr>";
       }).join("") + "</tbody></table></div>";
     } else h += "<p class='note'>Einmal pro Woche oder öfter morgens wiegen. Die Linie zeigt das 7-Tage-Mittel, weil einzelne Tage durch Wasser um 1–2 kg schwanken.</p>";
     h += "</section>";
@@ -1226,8 +1237,222 @@
       }).join("") + "</tbody></table></div>";
       if (ms.length > 1) { var df = MEAS.filter(function (m) { return first[m[0]] && last[m[0]]; }).map(function (m) { var x = last[m[0]] - first[m[0]]; return m[1] + " " + (x > 0 ? "+" : "") + fmt(x) + " cm"; }); if (df.length) h += "<p class='note'>Seit dem ersten Eintrag: " + df.join(", ") + ".</p>"; }
     }
+    return h + "</section>" + photosHtml();
+  }
+
+  /* ---------- Fotos ---------- */
+  /* S.photos = [{id, date, pose}]. Die Bilder liegen als Dateien im privaten App-Speicher und werden einzeln geladen. */
+  var POSES = [["vorn", "Vorn"], ["seite", "Seite"], ["hinten", "Hinten"]], onDisk = {}, thumbs = {};
+  function photoFiles() { if (!bridge || !bridge.photoList) return []; try { return JSON.parse(bridge.photoList()); } catch (e) { return []; } }
+  /* Dateien ohne Eintrag (App beim Fotografieren beendet, älterer Stand geladen) wieder aufnehmen */
+  function adoptPhotos() {
+    var known = {}, n = 0; onDisk = {};
+    S.photos.forEach(function (f) { known[f.id] = 1; });
+    photoFiles().forEach(function (id) { onDisk[id] = 1; if (!known[id]) { var d = new Date(+id); S.photos.push({ id: id, date: isoOf(d), pose: "vorn" }); n++; } });
+    if (n) queueSave();
+    return n;
+  }
+  function isoOf(d) { return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+  function myPhotos() { return S.photos.filter(function (f) { return onDisk[f.id]; }).sort(function (a, b) { return a.date === b.date ? (a.id < b.id ? -1 : 1) : a.date < b.date ? -1 : 1; }); }
+  function poseDe(p) { return (POSES.filter(function (x) { return x[0] === p; })[0] || POSES[0])[1]; }
+  /* Gewicht am nächsten zum Fotodatum, höchstens 7 Tage entfernt */
+  function weightNear(date) { var b = null; smoothBody().forEach(function (x) { var g = Math.abs(daysBetween(x.date, date)); if (g <= 7 && (!b || g <= b.g)) b = { g: g, avg: x.avg }; }); return b ? b.avg : null; }
+  function photosHtml() {
+    var all = myPhotos(), can = bridge && bridge.photoTake;
+    var h = "<section class='section'><span class='eyebrow'>Optional, nur in dieser App</span><h2>Fotos</h2>";
+    if (!can) return h + "<p class='note'>Fotos gibt es nur in der installierten App.</p></section>";
+    h += "<p class='note'>Alle 4 Wochen reicht. Gleicher Ort, gleiches Licht, gleiche Haltung. Die Bilder erscheinen nicht in der Galerie und bleiben hier zugedeckt, bis du sie öffnest.</p><div class='btns'><button type='button' class='btn' data-act='ph-take'>Foto aufnehmen</button><button type='button' class='btn ghost' data-act='ph-pick'>Aus Galerie</button>";
+    if (all.length) h += "<button type='button' class='btn ghost' data-act='ph-show' aria-expanded='" + !!P.photos + "'>" + (P.photos ? "Fotos zudecken" : all.length === 1 ? "1 Foto ansehen" : all.length + " Fotos ansehen") + "</button>";
+    h += "</div>";
+    if (all.length && P.photos) {
+      var fl = P.pose || "", list = all.filter(function (f) { return !fl || f.pose === fl; }).reverse(), lim = P.phAll ? list.length : 12;
+      h += "<div class='chips'>" + [["", "Alle"]].concat(POSES).map(function (p) { return "<button type='button' class='fchip' data-act='ph-pose' data-v='" + p[0] + "' aria-pressed='" + (fl === p[0]) + "'>" + p[1] + "</button>"; }).join("") + "</div>";
+      if (all.length > 1) h += "<div class='btns'><button type='button' class='btn' data-act='ph-cmp'>Vergleichen</button></div>";
+      h += list.length ? "<div class='phgrid'>" + list.slice(0, lim).map(function (f) { return "<button type='button' class='ph' data-act='ph-open' data-id='" + f.id + "' aria-label='Foto " + poseDe(f.pose) + " vom " + dateDe(f.date) + f.date.slice(0, 4) + "'><img data-ph='" + f.id + "' alt=''><span>" + dateDe(f.date) + f.date.slice(2, 4) + " · " + poseDe(f.pose) + "</span></button>"; }).join("") + "</div>" : "<p class='note'>Noch kein Foto in dieser Ansicht.</p>";
+      if (list.length > lim) h += "<div class='btns'><button type='button' class='btn ghost' data-act='ph-all'>Alle " + list.length + " zeigen</button></div>";
+    }
     return h + "</section>";
   }
+  /* Nacheinander laden, damit die Seite sofort bedienbar bleibt */
+  function loadPhotos() {
+    var im = document.querySelector("img[data-ph]:not([src])"); if (!im) return;
+    var id = im.dataset.ph;
+    if (!thumbs[id]) { try { thumbs[id] = bridge.photoGet(id, 320); } catch (e) {} }
+    if (thumbs[id]) im.src = thumbs[id]; else im.removeAttribute("data-ph");
+    setTimeout(loadPhotos, 0);
+  }
+  function bigSrc(id) { try { return bridge.photoGet(id, 0); } catch (e) { return ""; } }
+  function openPhoto(id, isNew) {
+    var f = S.photos.filter(function (x) { return x.id === id; })[0]; if (!f) return;
+    var kg = weightNear(f.date);
+    openSheet(isNew ? "Foto gespeichert" : "Foto", "<img class='phbig' src='" + bigSrc(id) + "' alt='Foto " + poseDe(f.pose) + " vom " + dateDe(f.date) + f.date.slice(0, 4) + "'>"
+      + seg("ph-setpose", f.pose, POSES, "Ansicht") + "<div class='field'><label for='phDate'>Datum</label><input class='inp' id='phDate' type='date' data-id='" + id + "' value='" + f.date + "' max='" + today() + "'></div>"
+      + (kg ? "<p class='note'>Gewicht um diesen Tag: " + fmt(kg) + " kg (7-Tage-Mittel).</p>" : "")
+      + "<div class='btns'><button type='button' class='btn' data-act='sheet-close'>Fertig</button><button type='button' class='btn danger' data-act='ph-del' data-id='" + id + "'>Foto löschen</button></div>", refreshBody);
+    sheetK = id;
+  }
+  function refreshBody() { if (S.tab === "progress" && P.tab === "koerper") { var y = window.scrollY; renderProgress(); window.scrollTo(0, y); } }
+  var cmp = { pose: "", a: "", b: "" };
+  function openCompare(pose) {
+    var all = myPhotos();
+    if (pose == null) { pose = P.pose || ""; if (!pose) POSES.forEach(function (p) { if (!pose && all.filter(function (f) { return f.pose === p[0]; }).length > 1) pose = p[0]; }); pose = pose || "vorn"; }
+    if (pose !== cmp.pose || !onDisk[cmp.a] || !onDisk[cmp.b]) cmp.a = cmp.b = "";
+    cmp.pose = pose;
+    var l = all.filter(function (f) { return f.pose === pose; }), h = seg("ph-cmpose", pose, POSES, "Ansicht");
+    if (l.length < 2) h += "<p>Für den Vergleich braucht es zwei Fotos „" + poseDe(pose) + "“ von verschiedenen Tagen.</p>";
+    else {
+      if (!cmp.a) { cmp.a = l[0].id; cmp.b = l[l.length - 1].id; }
+      var A = l.filter(function (f) { return f.id === cmp.a; })[0] || l[0], B = l.filter(function (f) { return f.id === cmp.b; })[0] || l[l.length - 1];
+      var side = function (f, id, lab) { var kg = weightNear(f.date); return "<figure><label class='sr' for='" + id + "'>" + lab + "</label><select class='inp' id='" + id + "'>" + l.map(function (x) { return "<option value='" + x.id + "'" + (x.id === f.id ? " selected" : "") + ">" + dateDe(x.date) + x.date.slice(2, 4) + "</option>"; }).join("") + "</select><img src='" + bigSrc(f.id) + "' alt='" + lab + ": " + dateDe(f.date) + f.date.slice(0, 4) + "'><figcaption class='mono'>" + (kg ? fmt(kg) + " kg" : "–") + "</figcaption></figure>"; };
+      h += "<div class='phcmp'>" + side(A, "cmpA", "Früher") + side(B, "cmpB", "Später") + "</div>";
+      var dd = Math.abs(daysBetween(A.date, B.date)); h += "<p class='note'>" + (dd >= 14 ? Math.round(dd / 7) + " Wochen" : dd === 1 ? "1 Tag" : dd + " Tage") + " Abstand. Licht, Haltung und Tageszeit verändern ein Bild stärker als ein paar Wochen Training. Kraftwerte und Bauchumfang sind genauer.</p>";
+    }
+    openSheet("Fotos vergleichen", h);
+  }
+  window.onPhoto = function (id, date) {
+    onDisk[id] = 1;
+    S.photos = S.photos.filter(function (f) { return f.id !== id; });
+    S.photos.push({ id: id, date: date && date <= today() ? date : today(), pose: P.pose || S.lastPose || "vorn" }); queueSave(); flushSave();
+    if (S.tab !== "progress") go("progress");
+    P.tab = "koerper"; P.photos = true; renderProgress(); openPhoto(id, true);
+  };
+  function photoAct(a, t) {
+    if (a === "ph-take") { flushSave(); bridge.photoTake(); }
+    else if (a === "ph-pick") { flushSave(); bridge.photoPick(); }
+    else if (a === "ph-show") { P.photos = !P.photos; refreshBody(); }
+    else if (a === "ph-all") { P.phAll = true; refreshBody(); }
+    else if (a === "ph-pose") { P.pose = t.dataset.v; refreshBody(); }
+    else if (a === "ph-open") openPhoto(t.dataset.id);
+    else if (a === "ph-cmp") openCompare();
+    else if (a === "ph-cmpose") openCompare(t.dataset.v);
+    else if (a === "ph-setpose") {
+      S.photos.forEach(function (f) { if (f.id === sheetK) f.pose = t.dataset.v; }); S.lastPose = t.dataset.v; queueSave();
+      t.parentNode.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-pressed", String(b === t)); });
+    }
+    else if (a === "ph-del") {
+      var id = t.dataset.id;
+      ask("Dieses Foto endgültig löschen?", "Löschen", function () {
+        try { bridge.photoDelete(id); } catch (e) {}
+        delete onDisk[id]; delete thumbs[id]; S.photos = S.photos.filter(function (f) { return f.id !== id; }); queueSave(); closeSheet(); toast("Foto gelöscht");
+      }, true);
+    }
+    else if (a === "export-zip") { flushSave(); bridge.exportZip("trainingslog-" + today() + ".zip"); }
+    else return false;
+    return true;
+  }
+  function photoChange(el) {
+    if (el.id === "phDate") {
+      var f = S.photos.filter(function (x) { return x.id === el.dataset.id; })[0]; if (!f) return true;
+      if (!el.value || el.value > today()) { toast(el.value ? "Das Datum liegt in der Zukunft" : "Bitte ein Datum wählen"); el.value = f.date; return true; }
+      f.date = el.value; queueSave(); return true;
+    }
+    if (el.id === "cmpA" || el.id === "cmpB") { cmp[el.id === "cmpA" ? "a" : "b"] = el.value; openCompare(cmp.pose); return true; }
+    return false;
+  }
+
+  /* ---------- Health Connect ---------- */
+  function healthState() { if (!bridge || !bridge.healthState) return null; try { return JSON.parse(bridge.healthState()); } catch (e) { return null; } }
+  /* Soll-Zustand: alles, was diese App in Health Connect stehen haben will */
+  function healthWanted() {
+    var W = {};
+    S.body.forEach(function (b) {
+      if (b.hc || !b.kg || b.date > today()) return;
+      var p = b.date.split("-"), at = b.at || new Date(+p[0], p[1] - 1, +p[2], 12).getTime();
+      W["w-" + b.date] = { t: "w", at: at, kg: b.kg };
+    });
+    eachCycle(function (n) {
+      var o = D(), T = o.times || {};
+      Object.keys(T).forEach(function (k) {
+        var x = T[k], p = k.split("-"), w = +p[0], d = p[1];
+        /* Nur echte Zeiten: Datum passt, mindestens 5 Minuten, Einheit fertig oder seit 15 Minuten ruhig */
+        if (isoOf(new Date(x[0])) !== o.dates[k] || x[1] - x[0] < 5 * 60000 || !sessionStarted(w, d)) return;
+        if (!sessionDone(w, d) && Date.now() - x[1] < 15 * 60000) return;
+        W["s-" + n + "-" + k] = { t: "s", a: x[0], b: x[1], title: "Krafttraining: " + PLAN[d].name, notes: "Woche " + w + ", Tag " + d + ", " + sessionCount(w, d).done + " Sätze" };
+      });
+    });
+    return W;
+  }
+  function hashOf(o) { return JSON.stringify(o); }
+  var hcBusy = false, hcAgain = false, hcJob = {};
+  function syncHealth(force) {
+    if (!S.hc.on) return;
+    var st = healthState(); if (!st || !st.avail || !(st.s || st.w || st.r)) return;
+    if (hcBusy) { hcAgain = true; return; }
+    var W = healthWanted(), up = [], del = [], ver = Date.now(); hcJob = {};
+    Object.keys(W).forEach(function (id) {
+      if (!st[W[id].t]) return;
+      var h = hashOf(W[id]); if (S.hc.sent[id] === h && !force) return;
+      hcJob[id] = h; var o = clone(W[id]); o.id = id; o.ver = ver; up.push(o);
+    });
+    Object.keys(S.hc.sent).forEach(function (id) { if (!W[id] && st[id.charAt(0)]) del.push({ id: id, t: id.charAt(0) }); });
+    if (!up.length && !del.length && !st.r) return;
+    hcBusy = true;
+    try { bridge.healthSync(JSON.stringify({ up: up, del: del, read: !!st.r })); } catch (e) { hcBusy = false; }
+  }
+  window.onHealth = function (raw) {
+    hcBusy = false;
+    var o; try { o = JSON.parse(raw); } catch (e) { return; }
+    o.ok.forEach(function (id) { if (hcJob[id]) S.hc.sent[id] = hcJob[id]; });
+    o.gone.forEach(function (id) { delete S.hc.sent[id]; });
+    /* Fremde Gewichte: letzter Wert des Tages, eigene Einträge haben Vorrang */
+    var day = {}, n = 0;
+    o.weights.sort(function (a, b) { return a.at - b.at; }).forEach(function (x) { if (x.kg >= 30 && x.kg <= 300) day[isoOf(new Date(x.at))] = x.kg; });
+    Object.keys(day).forEach(function (dt) {
+      if (S.hc.skip[dt]) return;
+      var e = S.body.filter(function (b) { return b.date === dt; })[0];
+      if (!e) { S.body.push({ date: dt, kg: day[dt], hc: true }); n++; }
+      else if (e.hc && e.kg !== day[dt]) { e.kg = day[dt]; n++; }
+    });
+    S.hc.err = o.err || ""; S.hc.last = new Date().toISOString(); queueSave();
+    if (n) toast(n === 1 ? "1 Gewicht aus Health Connect übernommen" : n + " Gewichte aus Health Connect übernommen");
+    if ($("sheet").hidden && $("dlg").hidden && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA") { if (S.tab === "data") { var y = window.scrollY; renderData(); window.scrollTo(0, y); } else if (n) refreshBody(); }
+    if (hcAgain) { hcAgain = false; syncHealth(); }
+  };
+  window.onHealthPerm = function () {
+    var st = healthState() || {}, any = st.s || st.w || st.r;
+    if (!any) { S.hc.on = false; S.hc.denied = true; toast("Zugriff nicht erlaubt"); } else { S.hc.on = true; S.hc.denied = false; toast("Health Connect ist verbunden"); }
+    queueSave(); if (S.tab === "data") { var y = window.scrollY; renderData(); window.scrollTo(0, y); } syncHealth();
+  };
+  window.onHealthWipe = function (ok) {
+    if (ok) { S.hc = blank().hc; queueSave(); } else S.hc.err = "Löschen fehlgeschlagen";
+    toast(ok ? "Einträge in Health Connect gelöscht" : "Löschen fehlgeschlagen"); if (S.tab === "data") renderData();
+  };
+  function healthHtml() {
+    var st = healthState(), h = "<section class='section'><h2>Health Connect</h2>";
+    if (!st) return "";
+    if (!st.avail) return h + "<p class='note'>" + (st.sdk < 34 ? "Braucht Android 14 oder neuer. Auf diesem Handy läuft eine ältere Version, alles andere in der App funktioniert trotzdem." : "Auf diesem Handy nicht vorhanden.") + "</p></section>";
+    var any = st.s || st.w || st.r, on = S.hc.on && any;
+    h += switchBar("hc", on, "Mit Health Connect abgleichen", on ? "Beim Öffnen der App und nach jeder fertigen Einheit" : "Aus. Teilt Training und Gewicht mit anderen Gesundheits-Apps auf diesem Handy");
+    if (on) {
+      h += "<ul class='hc'><li>" + (st.s ? "✓" : "–") + " Trainings senden</li><li>" + (st.w ? "✓" : "–") + " Körpergewicht senden</li><li>" + (st.r ? "✓" : "–") + " Körpergewicht anderer Apps übernehmen</li></ul>";
+      var ns = 0, nw = 0; Object.keys(S.hc.sent).forEach(function (id) { if (id.charAt(0) === "s") ns++; else nw++; });
+      h += "<p class='note'>Übertragen: " + ns + (ns === 1 ? " Training, " : " Trainings, ") + nw + (nw === 1 ? " Gewicht." : " Gewichte.") + (S.hc.last ? " Letzter Abgleich " + new Date(S.hc.last).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) + "." : "") + " Trainings zählen ab jetzt, weil frühere ohne Uhrzeit gespeichert sind.</p>";
+      if (S.hc.err) h += "<p class='safety'>Beim letzten Abgleich gab es einen Fehler. Deine Daten in der App sind davon nicht betroffen. Der nächste Versuch läuft automatisch.</p>";
+    } else if (S.hc.on || S.hc.denied) h += "<p class='safety'>Der Zugriff ist nicht erlaubt. Du kannst ihn in Health Connect freigeben und dann hier einschalten.</p>";
+    h += "<div class='btns'>" + (on ? "<button type='button' class='btn ghost' data-act='hc-now'>Jetzt abgleichen</button>" : "") + (on || S.hc.on || S.hc.denied ? "<button type='button' class='btn ghost' data-act='hc-set'>Rechte ändern</button>" : "") + (any && Object.keys(S.hc.sent).length ? "<button type='button' class='btn danger' data-act='hc-wipe'>Dort löschen</button>" : "") + "</div>";
+    return h + "</section>";
+  }
+  function openPrivacy() {
+    openSheet("Datenschutz", "<p>Alle Einträge und Fotos liegen im privaten Speicher dieser App. Sie hat keinen Internet-Zugriff und kein Konto.</p>"
+      + "<h3>Health Connect</h3><ul><li><b>Training schreiben:</b> Titel, Beginn, Ende, Zahl der Sätze</li><li><b>Gewicht schreiben:</b> deine Einträge aus „Körper“</li><li><b>Gewicht lesen:</b> Werte anderer Apps aus den letzten 30 Tagen, damit du sie nicht doppelt eintippst</li></ul><p>Nichts davon passiert, bevor du es einschaltest und Android zustimmst. Was in Health Connect steht, können andere Apps lesen, denen du das dort erlaubst.</p>"
+      + "<h3>Fotos</h3><p>Nicht in der Galerie, nicht in der Google-Sicherung, ohne Aufnahmeort. Sie verlassen die App nur, wenn du „Mit Fotos sichern“ wählst.</p>"
+      + "<h3>Google-Sicherung</h3><p>Ist sie auf deinem Handy an, sichert Android die Trainingsdaten (ohne Fotos) in deinem Google-Konto.</p>");
+  }
+  window.onPrivacy = openPrivacy;
+  function healthAct(a) {
+    if (a === "hc") {
+      var st = healthState() || {};
+      if (S.hc.on && (st.s || st.w || st.r)) { S.hc.on = false; queueSave(); renderData(); toast("Abgleich aus. Übertragene Einträge bleiben in Health Connect."); }
+      else if (st.s && st.w && st.r) window.onHealthPerm(); else bridge.healthAsk();
+    }
+    else if (a === "hc-now") { syncHealth(true); toast("Abgleich läuft"); }
+    else if (a === "hc-set") bridge.healthSettings();
+    else if (a === "hc-wipe") ask("Alle Trainings und Gewichte, die diese App übertragen hat, in Health Connect löschen und den Abgleich ausschalten? In dieser App bleibt alles erhalten.", "Dort löschen", function () { bridge.healthWipe(); }, true);
+    else if (a === "privacy") openPrivacy();
+    else return false;
+    return true;
+  }
+
 
   var MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
   function monthDe(ym) { return MONTHS[+ym.slice(5, 7) - 1] + " " + ym.slice(0, 4); }
@@ -1366,8 +1591,10 @@
       ["Willkommen", "<p>Drei Einheiten pro Woche, 45–60 Minuten, 10 Wochen: Einstieg, Aufbau und eine leichte Woche zum Schluss.</p><p>Die App sagt dir pro Übung, welches Gewicht dran ist und warum. Alle Daten bleiben auf diesem Gerät.</p>"],
       how, words,
       ["Wenn etwas nicht passt", "<ul><li>Gerät belegt oder Beschwerden: „Übung wechseln“</li><li>Kein Studio: „Zuhause ohne Geräte“</li><li>Nur 30 Minuten: „Wenig Zeit“</li><li>Unsicher bei der Technik: auf den Namen der Übung tippen</li></ul>" + alarm]
+    ] : S.seen === "1.3" ? [
+      ["Neu in Version 1.4", "<p>Alle deine Einträge sind da. Vor dem Update wurde automatisch gesichert.</p><ul><li><b>Fotos:</b> unter Fortschritt, Körper. Sie bleiben in der App, nicht in der Galerie.</li><li><b>Health Connect:</b> unter Daten. Überträgt Training und Gewicht an andere Gesundheits-Apps auf diesem Handy, wenn du es einschaltest.</li></ul><p class='note'>Beides ist freiwillig und erst einmal aus.</p>"]
     ] : [
-      ["Neu in Version 1.3", "<p>Alle deine Einträge sind da. Vor dem Update wurde automatisch gesichert.</p><ul><li><b>Übersicht:</b> Wochenziel, Serie, Bestwerte, Tipp des Tages</li><li><b>Beschreibungen:</b> auf den Namen einer Übung tippen</li><li><b>Fortschritt:</b> Muskelgruppen, Kalender, Rückblick</li><li><b>Hilfen:</b> Rechner, Begriffe, Fragen (Fragezeichen oben rechts)</li><li><b>Wenig Zeit:</b> 30-Minuten-Variante pro Einheit</li></ul>"],
+      ["Neu in Version 1.4", "<p>Alle deine Einträge sind da. Vor dem Update wurde automatisch gesichert.</p><ul><li><b>Übersicht:</b> Wochenziel, Serie, Bestwerte, Tipp des Tages</li><li><b>Beschreibungen:</b> auf den Namen einer Übung tippen</li><li><b>Fortschritt:</b> Muskelgruppen, Kalender, Rückblick</li><li><b>Hilfen:</b> Rechner, Begriffe, Fragen (Fragezeichen oben rechts)</li><li><b>Wenig Zeit:</b> 30-Minuten-Variante pro Einheit</li><li><b>Freiwillig:</b> Fotos (Fortschritt, Körper) und Health Connect (Daten)</li></ul>"],
       how,
       ["Pause und Erinnerung", "<p>Der Pausen-Timer meldet sich jetzt auch bei gesperrtem Bildschirm. Dafür braucht die App die Erlaubnis für Benachrichtigungen.</p>" + alarm + "<p>Erinnerungen an deine Trainingstage kannst du unter „Daten“ einschalten. Sie sind aus, bis du sie willst.</p>"]
     ];
@@ -1527,6 +1754,7 @@
   function renderData() {
     var h = "<section class='section'><h2>Sichern</h2><p class='note'>Deine Daten liegen nur auf diesem Gerät. " + (S.lastExport ? "Letzte Sicherung als Datei: " + dateDe(S.lastExport) + S.lastExport.slice(0, 4) + "." : "Noch keine Sicherung als Datei.") + " Einmal im Monat ist ein guter Rhythmus.</p><div class='btns'>"
       + "<button type='button' class='btn' data-act='export'>Als Datei sichern</button>"
+      + (myPhotos().length && bridge && bridge.exportZip ? "<button type='button' class='btn' data-act='export-zip'>Mit Fotos sichern (ZIP)</button>" : "")
       + "<button type='button' class='btn ghost' data-act='import'>Datei laden</button>"
       + "<button type='button' class='btn ghost' data-act='csv'>CSV: Training</button>"
       + "<button type='button' class='btn ghost' data-act='csv-body'>CSV: Körper</button>"
@@ -1539,16 +1767,17 @@
     if (S.remind.on) h += "<div class='chips'>" + WD.map(function (x, j) { return "<button type='button' class='fchip' data-act='remind-day' data-v='" + (j + 1) + "' aria-pressed='" + (S.remind.days.indexOf(j + 1) >= 0) + "'>" + x + "</button>"; }).join("") + "</div><div class='field'><label for='remTime'>Uhrzeit</label><input class='inp' id='remTime' type='time' value='" + esc(S.remind.time) + "'></div>";
     if (ns && ns !== "granted") h += "<p class='safety'>Benachrichtigungen sind nicht erlaubt. Ohne sie bleiben Erinnerungen und der Pausen-Alarm bei gesperrtem Bildschirm stumm.</p><div class='btns'><button type='button' class='btn ghost' data-act='ask-notify'>Erlauben</button></div>";
     h += "</section>";
+    h += healthHtml();
     h += "<section class='section'><h2>Darstellung</h2>" + seg("theme", S.theme, [["auto", "System"], ["light", "Hell"], ["dark", "Dunkel"]], "Farbschema") + switchBar("keepon", S.set.keepOn, "Bildschirm anlassen", "Während der Einheit, bis 20 Minuten nach dem letzten Satz") + "</section>";
     var bk = BACKUPS.map(function (b) { return { f: b[0], t: b[1], b: loadBackup(b[0]) }; }).filter(function (x) { return x.b; });
     if (bk.length) h += "<section class='section'><h2>Automatische Sicherungen</h2><p class='note'>Liegen auf diesem Gerät. Wiederherstellen ersetzt alle aktuellen Einträge, der jetzige Stand wird vorher gesichert.</p><div class='altlist'>" + bk.map(function (x) { return "<div class='altitem'><div><b>" + x.t + "</b><small>" + dateDe(x.b.date) + x.b.date.slice(0, 4) + "</small></div><button type='button' class='btn ghost' data-act='restore' data-f='" + x.f + "'>Wiederherstellen</button></div>"; }).join("") + "</div></section>";
     h += "<section class='section'><h2>Text einfügen</h2><p class='note'>JSON aus dem Artefakt oder eine Sicherung dieser App. Einträge mit gleichem Schlüssel werden ersetzt.</p>"
       + "<textarea id='importText' aria-label='JSON-Text' placeholder='{\"week\":1,\"day\":\"A\",\"logs\":{…}}'></textarea><div class='btns'><button type='button' class='btn ghost' data-act='import-text'>Übernehmen</button></div></section>";
-    h += "<section class='section'><h2>Zurücksetzen</h2><p class='note'>Löscht alle Einträge und automatischen Sicherungen auf diesem Gerät.</p><div class='btns'><button type='button' class='btn danger' data-act='reset'>Alle Daten löschen</button></div></section>";
-    h += "<p class='note'>Trainingslog " + APP_VERSION + " · Datenformat " + VERSION + " · " + totalSets() + " Sätze · " + S.body.length + " Gewichtswerte. Kein Konto, keine Werbung, keine Übertragung.</p>";
+    h += "<section class='section'><h2>Zurücksetzen</h2><p class='note'>Löscht alle Einträge, Fotos und automatischen Sicherungen auf diesem Gerät.</p><div class='btns'><button type='button' class='btn danger' data-act='reset'>Alle Daten löschen</button></div></section>";
+    h += "<p class='note'>Trainingslog " + APP_VERSION + " · Datenformat " + VERSION + " · " + totalSets() + " Sätze · " + S.body.length + " Gewichtswerte. Kein Konto, keine Werbung, kein Internet-Zugriff. <button type='button' class='lnk' data-act='privacy'>Datenschutz</button></p>";
     $("view").innerHTML = h;
   }
-  var MERGE = ["feel", "pain", "dates", "pref", "homeSess", "notes", "exNotes", "short", "planEdit", "planAdd"];
+  var MERGE = ["feel", "pain", "dates", "pref", "homeSess", "notes", "exNotes", "short", "planEdit", "planAdd", "times"];
   function importObj(text) {
     var o; try { o = JSON.parse(text); } catch (e) { toast("Kein gültiger JSON-Text"); return; }
     if (o && o.raw && o.date) { try { o = JSON.parse(o.raw); } catch (e) {} }
@@ -1559,7 +1788,7 @@
     function backup() { if (!empty) saveBackup("backup-restore.json", JSON.stringify(S), true); }
     /* Sicherung aus einem anderen Zyklus: nicht mischen, sondern komplett ersetzen */
     if (empty || m.cycle !== S.cycle || m.cycles.length !== S.cycles.length) {
-      var repl = function () { backup(); m.theme = S.theme; m.seeded = true; m.seen = S.seen; S = m; finish("Daten geladen"); };
+      var repl = function () { backup(); m.theme = S.theme; m.seeded = true; m.seen = S.seen; m.hc = S.hc; S = m; adoptPhotos(); finish("Daten geladen"); syncHealth(); };
       if (empty) repl(); else ask("Die Datei enthält Zyklus " + m.cycle + ", auf dem Gerät läuft Zyklus " + S.cycle + ". Alles durch die Datei ersetzen? Der jetzige Stand wird vorher gesichert.", "Ersetzen", repl);
       return;
     }
@@ -1567,7 +1796,8 @@
     Object.keys(m.logs).forEach(function (k) { S.logs[k] = m.logs[k]; });
     MERGE.forEach(function (f) { Object.keys(m[f]).forEach(function (k) { S[f][k] = m[f][k]; }); });
     ["body", "meas"].forEach(function (f) { m[f].forEach(function (b) { S[f] = S[f].filter(function (x) { return x.date !== b.date; }); S[f].push(b); }); });
-    finish("Daten übernommen");
+    m.photos.forEach(function (f) { S.photos = S.photos.filter(function (x) { return x.id !== f.id; }); S.photos.push(f); });
+    adoptPhotos(); finish("Daten übernommen"); syncHealth();
   }
   window.onImportText = importObj;
   window.onExported = function (kind) { if (kind === "json") { S.lastExport = today(); queueSave(); if (S.tab === "data") renderData(); else if (S.tab === "home") renderHome(); } };
@@ -1616,7 +1846,7 @@
   /* ---------- Navigation ---------- */
   var TITLES = { home: "Übersicht", train: "Trainingslog", progress: "Fortschritt", recs: "Coach", data: "Daten" };
   function go(tab) {
-    S.tab = tab; hideTip(); sheetBack = null; if (!$("sheet").hidden) closeSheet();
+    S.tab = tab; P.photos = false; hideTip(); sheetBack = null; if (!$("sheet").hidden) closeSheet();
     document.querySelectorAll(".tabbar button").forEach(function (b) { if (b.dataset.tab === tab) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
     $("title").textContent = TITLES[tab];
     $("eyebrow").textContent = tab === "train" ? "10 Wochen · 3 Einheiten pro Woche" + (S.cycle > 1 ? " · Zyklus " + S.cycle : "") : "Trainingslog";
@@ -1684,7 +1914,8 @@
         claim(w, d, i, st);
         if (ki) st.kg = ki.value.replace(",", ".");
         st.reps = ri.value;
-        st.done = true; markDate(w, d); lastLog = now; updateKeepOn();
+        st.done = true; markDate(w, d); markTime(w, d, now); lastLog = now; updateKeepOn();
+        if (sessionDone(w, d)) syncHealth();
         startTimer(restSec(sl), name(setEx(st, d, i)));
         if (isPr(w, d, i, s)) { row.classList.add("pr"); toast("Neuer Bestwert: " + name(setEx(st, d, i)) + " " + metric(setEx(st, d, i), [{ kg: num(st.kg) || null, reps: num(st.reps), lvl: st.lvl || null, ex: setEx(st, d, i) }]).txt); }
       } else { st.done = false; row.classList.remove("pr"); }
@@ -1777,10 +2008,11 @@
     if (a === "bw-add") {
       var kv = num($("bwKg").value), dv = $("bwDate").value || today();
       if (kv == null || kv < 30 || kv > 300) { toast("Bitte ein Gewicht in kg eingeben"); return; }
-      S.body = S.body.filter(function (b) { return b.date !== dv; }); S.body.push({ date: dv, kg: kv });
-      queueSave(); renderProgress(); toast("Gewicht eingetragen"); return;
+      S.body = S.body.filter(function (b) { return b.date !== dv; }); S.body.push(dv === today() ? { date: dv, kg: kv, at: Date.now() } : { date: dv, kg: kv }); delete S.hc.skip[dv];
+      queueSave(); syncHealth(); renderProgress(); toast("Gewicht eingetragen"); return;
     }
-    if (a === "bw-del") { S.body = S.body.filter(function (b) { return b.date !== t.dataset.date; }); queueSave(); renderProgress(); return; }
+    if (a === "bw-del") { S.body = S.body.filter(function (b) { if (b.date === t.dataset.date && b.hc) S.hc.skip[b.date] = 1; return b.date !== t.dataset.date; }); queueSave(); syncHealth(); renderProgress(); return; }
+    if (healthAct(a) || photoAct(a, t)) return;
     if (a === "theme") { S.theme = t.dataset.v; applyTheme(); queueSave(); renderData(); return; }
     if (a === "homedef") { S.homeDefault = t.dataset.v === "1"; S.homeSess = {}; queueSave(); renderData(); toast(S.homeDefault ? "Standard: zu Hause" : "Standard: Studio"); return; }
     if (a === "export") { save("trainingslog-" + today() + ".json", "application/json", JSON.stringify(S, null, 1), "json"); return; }
@@ -1793,13 +2025,14 @@
         var m = null; try { m = migrate(JSON.parse(bk.raw)); } catch (er) {}
         if (!m) { toast("Sicherung nicht lesbar"); return; }
         saveBackup("backup-restore.json", JSON.stringify(S), true);
-        m.theme = S.theme; m.tab = "train"; m.seen = S.seen; m.seeded = true; m.asked = S.asked; S = m; queueSave(); flushSave(); toast("Stand wiederhergestellt"); go("train");
+        m.theme = S.theme; m.tab = "train"; m.seen = S.seen; m.seeded = true; m.asked = S.asked; m.hc = S.hc; S = m; adoptPhotos(); queueSave(); flushSave(); toast("Stand wiederhergestellt"); go("train"); syncHealth();
       });
       return;
     }
     if (a === "reset") {
-      ask("Wirklich alle Trainingsdaten und automatischen Sicherungen löschen? Das lässt sich nicht rückgängig machen.", "Alles löschen", function () {
+      ask("Wirklich alle Trainingsdaten" + (S.photos.length ? ", Fotos" : "") + " und automatischen Sicherungen löschen? Das lässt sich nicht rückgängig machen." + (S.hc.on ? " Einträge in Health Connect bleiben, die löschst du vorher im Abschnitt Health Connect." : ""), "Alles löschen", function () {
         BACKUPS.concat([["backup-defekt.json"]]).forEach(function (b) { try { localStorage.removeItem(STORE + "-" + b[0]); if (bridge && bridge.deleteNamed) bridge.deleteNamed(b[0]); } catch (er) {} });
+        if (bridge && bridge.photoClear) { try { bridge.photoClear(); } catch (er) {} }
         var th = S.theme; S = blank(); S.theme = th; S.tab = "data"; S.seen = APP_VERSION; S.seeded = true; queueSave(); flushSave(); syncRemind(); renderData(); toast("Alle Daten gelöscht");
       }, true);
       return;
@@ -1823,6 +2056,7 @@
   document.addEventListener("change", function (e) {
     if (e.target.id === "pick") { S.pick = e.target.value; queueSave(); var y = window.scrollY; renderProgress(); window.scrollTo(0, y); }
     else if (e.target.id === "rev") { P.rev = e.target.value; renderProgress(); }
+    else if (photoChange(e.target)) return;
     else if (e.target.id === "remTime") { S.remind.time = e.target.value || "17:00"; queueSave(); syncRemind(); }
     else if (e.target.id === "sessDate" || e.target.id === "sDate") {
       var el = e.target, o = el.id === "sDate" ? cycleOf(+el.dataset.c) || S : S, dk = el.id === "sDate" ? el.dataset.w + "-" + el.dataset.d : S.week + "-" + S.day;
@@ -1846,10 +2080,11 @@
   /* ---------- Start ---------- */
   load();
   var fresh = !Object.keys(S.logs).length && !S.cycles.length;
-  applySeed(); autoBackup();
+  applySeed(); adoptPhotos(); autoBackup();
   try { sysDark = bridge ? bridge.isDark() : window.matchMedia("(prefers-color-scheme: dark)").matches; } catch (e) {}
   applyTheme();
   go(S.tab && TITLES[S.tab] ? S.tab : "train");
-  resumeTimer(); syncRemind();
+  resumeTimer(); syncRemind(); syncHealth();
   if (S.seen !== APP_VERSION) startOnb(fresh && !Object.keys(S.logs).length);
+  if (bridge && bridge.privacyAsked && bridge.privacyAsked()) openPrivacy();
 })();
